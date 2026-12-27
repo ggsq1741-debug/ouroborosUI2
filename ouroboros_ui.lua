@@ -1,6 +1,6 @@
 local SCRIPT_NAME = "港猫的Wanted中国🇨🇳希望"
-local SCRIPT_VERSION = "v11.2.1"
-
+local SCRIPT_VERSION = "v11.4.0"
+-----------看什么看-----/
 local Library
 local Window
 
