@@ -38,6 +38,7 @@ Window = Library:CreateWindow({
 })
 
 local MainTab   = Window:CreateTab({ Name = "玩家",       Icon = "users" })
+local dozTab   = Window:CreateTab({ Name = "动作包广角",       Icon = "user" })
 local flupTab = Window:CreateTab({ Name = "防录屏设置选项",     Icon = "rbxassetid://7733655834" })
 local tankeTab   = Window:CreateTab({ Name = "新版坦克+地堡",       Icon = "car" })
 local meihuaTab   = Window:CreateTab({ Name = "枪械美化",       Icon = "brain-cog" })
@@ -2450,6 +2451,46 @@ do
         local PG_Aim_WL = AimTab:AddRightGroupbox({Name="白名单",Icon="shield"})
         _G.WL = _G.WL or {}
         local AimWL_Created = {}
+        local AimWL_Hay = {}
+        local AimWL_Filter = ""
+        local AimWL_Input = nil
+
+        local function AimWL_Norm(s)
+            s = tostring(s or ""):lower()
+            s = s:gsub("^%s+", ""):gsub("%s+$", "")
+            return s
+        end
+
+        local function AimWL_ApplyFilter()
+            local q = AimWL_Norm(AimWL_Filter)
+            for name, t in pairs(AimWL_Created) do
+                local hay = AimWL_Hay[name] or string.lower(name)
+                local show = (q == "") or (string.find(hay, q, 1, true) ~= nil)
+                pcall(function() t:SetVisible(show) end)
+            end
+        end
+
+        AimWL_Input = PG_Aim_WL:CreateInput({
+            Name = "搜索用户名",
+            Placeholder = "输入名字过滤（留空显示全部）",
+            CurrentValue = "",
+            Callback = function(v)
+                AimWL_Filter = tostring(v or "")
+                AimWL_ApplyFilter()
+            end
+        })
+
+        -- 库的 Input 回调只在失去焦点时触发，这里直接监听文本框做实时过滤
+        pcall(function()
+            local fr = AimWL_Input and AimWL_Input._frame
+            local tb = fr and fr:FindFirstChildWhichIsA("TextBox", true)
+            if tb then
+                tb:GetPropertyChangedSignal("Text"):Connect(function()
+                    AimWL_Filter = tb.Text or ""
+                    AimWL_ApplyFilter()
+                end)
+            end
+        end)
 
         local function AimWL_AddFor(plr)
             local playerName = plr.Name
@@ -2469,6 +2510,8 @@ do
                 end
             })
             AimWL_Created[playerName] = t
+            AimWL_Hay[playerName] = string.lower(display)
+            AimWL_ApplyFilter()
         end
 
         local function AimWL_RemoveFor(playerName)
@@ -2477,6 +2520,7 @@ do
                 pcall(function() t:Destroy() end)
                 AimWL_Created[playerName] = nil
             end
+            AimWL_Hay[playerName] = nil
             if _G.WL then _G.WL[playerName] = nil end
         end
 
@@ -2496,6 +2540,7 @@ do
                 for _, p in ipairs(Players:GetPlayers()) do
                     if p ~= LP then AimWL_AddFor(p) end
                 end
+                AimWL_ApplyFilter()
                 N("白名单", "已刷新")
             end
         })
@@ -4993,6 +5038,579 @@ local okNV, errNV = pcall(function()
 end)
 if not okNV then
     pcall(function() Library:Notify({ Title = "夜视", Content = "加载报错: " .. tostring(errNV), Type = "Error", Duration = 8 }) end)
+end
+
+-- ============================================================
+-- 动作包广角（dozTab）：通缉动作动画 + 人物广角
+-- ============================================================
+do
+    local function setupDozTab()
+        if type(getgenv) == "function" then
+            local old = getgenv().DozUnload
+            if type(old) == "function" then pcall(old) end
+            getgenv().DozUnload = nil
+        end
+
+local FALLBACK_IDS = {
+    lockArms = 13989082706,
+    lockRightArm = 116325758238259,
+    vehicleSit = 17526861172,
+    vehicleSportRide = 108414766843424,
+    vehicleSportIdle = 75360273249888,
+    vehicleCruiserRide = 122251153993590,
+    vehicleCruiserIdle = 80428749942251,
+    vehicleOffRoadRide = 128084748047933,
+    vehicleOffRoadIdle = 100096197112186,
+    vehicleTurretSit = 110544656333649,
+    skydive = 72804776676462,
+    parachute = 98698384796189,
+    parachuteGlide = 134526307578029,
+    crawling = 74220152400384,
+    prone = 120101819433168,
+    dangle = 126432472597526,
+    respawn = 73643543164144,
+    sleep = 12592575891,
+    statue = 10921071918,
+    coolGuyLean = 114668986476972,
+    coolGuySit = 138385118609478,
+    punchRight = 129033098244358,
+    punchLeft = 96514063913991,
+    reach = 86371804882286,
+    cough = 115653880134301,
+    overhandThrow = 123791321866682,
+    throw = 117867176686795,
+    clacker = 92259933355434,
+    answerPhone = 106457786948615,
+    stomp = 136107821359201,
+    armsCrossed = 130432219266930,
+    cuffed = 115094687259323,
+    applyCuffs = 76566606202392,
+    walk = 10921541949,
+    run = 507767714,
+    idle = 507766388,
+    freezing = 95481146449264,
+    shakeNo = 123594463731188,
+    handsOnHips = 123941164127276,
+    justinIdle = 89744155002458,
+    erikIdle = 110206947265610,
+    codyIdle = 96359397209372,
+    bellHopperIdle = 87660635838343,
+    sirBIdle = 99593986466315,
+    sirBContactIdle = 81319284687908,
+    levitateIdle = 10921132962,
+    bertIdle = 80472053097767,
+    mageIdle = 10921144709,
+    rubyIdle = 101717677816415,
+    meepIdle = 133354554898821,
+    randyIdle = 84494670430122,
+    freakout = 131801001159865,
+    impatient = 93973003783839,
+    ghostIdle = 112082806790047,
+    softyIdle = 10714383856,
+    saulIdle = 102660197471249,
+    bankerIdle = 104967437633372,
+    steveIdle = 133354554898821,
+    lineDance = 10714383856,
+    wallLean = 106394178681320,
+    girlLaugh = 124350156073376,
+    wave = 83988109664343,
+    sadSit = 101327705629630,
+    depressedIdle = 112414069736200,
+    zombieCrawlOut = 92608721046365,
+    zombieIdle = 94124076838863,
+    zombieShamble = 130236019741028,
+    zombieSlam = 124060525896499,
+    zombieSprint = 85503914182373,
+    zombieSwipeLeft = 130053880486412,
+    zombieSwipeRight = 137521497440232,
+    tankIdle = 87795079253677,
+    tankWalk = 71509534715276,
+    tankRun = 117681007687318,
+    screamerScreech = 111912865536094,
+    -- Emotes
+    Yes = 12741033662,
+    No = 12741050522,
+    Surrender = 112321157118113,
+    Handcuffed = 14842441405,
+    Sit = 13347067251,
+    Salute = 12740936589,
+    Point = 10714395441,
+    Wave = 12740438955,
+}
+
+-- 分类与中文名（按展示顺序）
+local META = {
+    { cat = "热门姿势", items = {
+        { key = "prone",        label = "趴下" },
+        { key = "crawling",     label = "匍匐爬行" },
+        { key = "coolGuySit",   label = "懒散坐" },
+        { key = "Sit",          label = "坐下（表情）" },
+        { key = "sadSit",       label = "抱膝坐" },
+        { key = "coolGuyLean",  label = "懒散靠" },
+        { key = "wallLean",     label = "靠墙" },
+        { key = "armsCrossed",  label = "抱胸" },
+        { key = "handsOnHips",  label = "叉腰" },
+        { key = "sleep",        label = "睡觉" },
+        { key = "statue",       label = "雕像" },
+        { key = "cuffed",       label = "被铐" },
+        { key = "freezing",     label = "冻僵" },
+        { key = "dangle",       label = "悬挂" },
+        { key = "depressedIdle",label = "沮丧站姿" },
+        { key = "impatient",    label = "不耐烦" },
+        { key = "freakout",     label = "抓狂" },
+        { key = "ghostIdle",    label = "幽灵待机" },
+    } },
+}
+
+        local animFolder = RS:FindFirstChild("Animations")
+        local animObjs = {}
+        local animCache = Instance.new("Folder")
+        animCache.Name = "DozAnimCache"
+        pcall(function() animCache.Parent = LP:WaitForChild("PlayerGui") end)
+
+        local function ensureAnim(key, fallbackId)
+            if animObjs[key] then return animObjs[key] end
+            local live = animFolder and animFolder:FindFirstChild(key)
+            local aid
+            if live and live:IsA("Animation") then
+                aid = live.AnimationId
+            elseif fallbackId then
+                aid = "rbxassetid://" .. tostring(fallbackId)
+            end
+            if not aid or aid == "" then return nil end
+            local a = Instance.new("Animation")
+            a.Name = key
+            a.AnimationId = aid
+            a.Parent = animCache
+            animObjs[key] = a
+            return a
+        end
+
+        for _, cat in ipairs(META) do
+            for _, item in ipairs(cat.items) do
+                ensureAnim(item.key, FALLBACK_IDS[item.key])
+            end
+        end
+        ensureAnim("lockArms", FALLBACK_IDS.lockArms)
+        ensureAnim("lockRightArm", FALLBACK_IDS.lockRightArm)
+        ensureAnim("prone", FALLBACK_IDS.prone)
+
+        -- 下拉列表条目（只保留热门姿势）
+        local ENTRIES = {}
+        local ENTRY_BY_DISPLAY = {}
+        local function addEntry(animKey, label)
+            if not animObjs[animKey] then return end
+            local display = label .. " · " .. animKey
+            local e = { anim = animKey, label = label, display = display }
+            ENTRIES[#ENTRIES + 1] = e
+            ENTRY_BY_DISPLAY[display] = e
+        end
+        for _, cat in ipairs(META) do
+            for _, item in ipairs(cat.items) do
+                addEntry(item.key, item.label)
+            end
+        end
+
+        local STATE = { Playing = nil, Label = nil, Track = nil, ArmTrack = nil, StoppedConn = nil }
+        local CFG = { Loop = true, HoldArms = true, FovOn = false, Fov = 100 }
+
+        local dozStatus, animDropdown, dozFovLabel, fovSlider
+
+        local function updateStatus()
+            if not dozStatus then return end
+            local txt = "当前动作：无"
+            if STATE.Playing then
+                txt = "当前动作：" .. (STATE.Label or STATE.Playing) .. " (" .. tostring(STATE.Playing) .. ")"
+            end
+            pcall(function() dozStatus:Set(txt) end)
+        end
+
+        local function getHuman()
+            local char = LP.Character
+            if not char then return nil, nil end
+            return char, char:FindFirstChildOfClass("Humanoid")
+        end
+
+        local function stopTracks()
+            if STATE.StoppedConn then
+                pcall(function() STATE.StoppedConn:Disconnect() end)
+                STATE.StoppedConn = nil
+            end
+            local t, a = STATE.Track, STATE.ArmTrack
+            STATE.Track = nil
+            STATE.ArmTrack = nil
+            STATE.Playing = nil
+            STATE.Label = nil
+            if t then pcall(function() t:Stop(0.05) end) end
+            if a then pcall(function() a:Stop(0.05) end) end
+        end
+
+        local function syncArmHelper(force)
+            local char = LP.Character
+            local trackObj = STATE.Track
+            local existing = STATE.ArmTrack
+            local want = (force == true or CFG.HoldArms) and trackObj ~= nil and char ~= nil and char:FindFirstChildOfClass("Tool") == nil
+            if not want then
+                if existing then
+                    STATE.ArmTrack = nil
+                    pcall(function() existing:Stop(0.05) end)
+                end
+                return
+            end
+            if existing then return end
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local animator = hum and (hum:FindFirstChildOfClass("Animator") or hum)
+            local armAnim = animObjs["lockArms"] or animObjs["lockRightArm"]
+            if not animator or not armAnim then return end
+            local ok, armTrack = pcall(function() return animator:LoadAnimation(armAnim) end)
+            if ok and armTrack then
+                armTrack.Priority = Enum.AnimationPriority.Action4
+                armTrack.Looped = true
+                armTrack:Play(0.1, 1, 1)
+                STATE.ArmTrack = armTrack
+            end
+        end
+
+        local function playAnim(key, displayLabel, forceArms)
+            local animObj = animObjs[key]
+            if not animObj then return end
+            local char, hum = getHuman()
+            if not char or not hum or hum.Health <= 0 then return end
+            stopTracks()
+            local animator = hum:FindFirstChildOfClass("Animator")
+            if not animator then
+                animator = Instance.new("Animator")
+                animator.Parent = hum
+            end
+            local ok, trackObj = pcall(function() return animator:LoadAnimation(animObj) end)
+            if not ok or not trackObj then return end
+            trackObj.Priority = Enum.AnimationPriority.Action
+            trackObj.Looped = CFG.Loop
+            trackObj:Play(0.1, 1, 1)
+            STATE.Track = trackObj
+            STATE.Playing = key
+            STATE.Label = displayLabel
+            STATE.StoppedConn = trackObj.Stopped:Connect(function()
+                if STATE.Track ~= trackObj then return end
+                STATE.StoppedConn = nil
+                STATE.Track = nil
+                STATE.Playing = nil
+                STATE.Label = nil
+                if STATE.ArmTrack then
+                    local a = STATE.ArmTrack
+                    STATE.ArmTrack = nil
+                    pcall(function() a:Stop(0.05) end)
+                end
+                updateStatus()
+            end)
+            syncArmHelper(forceArms)
+            updateStatus()
+        end
+
+        -- ---------- 人物广角 ----------
+        local FOV = {
+            CS = nil, OrigGet = nil, HookGet = false,
+            Data = nil, HasOrigField = false, OrigField = nil,
+            Hooked = false, FallbackBound = false, Setting = 0,
+        }
+
+        local function tryInitFovModule()
+            if FOV.Hooked then return true end
+            local df = RS:FindFirstChild("Devv") or RS:FindFirstChild("devv")
+            if not df then return false end
+            local ok, dm = pcall(require, df)
+            if not ok or type(dm) ~= "table" or type(dm.load) ~= "function" then return false end
+            if not FOV.HookGet then
+                local okLoad, mod = pcall(dm.load, "ClientSettings")
+                if okLoad and type(mod) == "table" and type(mod.Get) == "function" then
+                    FOV.CS = mod
+                    FOV.OrigGet = mod.Get
+                    local okSet = pcall(function()
+                        mod.Get = function(key)
+                            if key == "fov" and CFG.FovOn then return FOV.Setting end
+                            return FOV.OrigGet(key)
+                        end
+                    end)
+                    if okSet and mod.Get ~= FOV.OrigGet then
+                        FOV.HookGet = true
+                    else
+                        FOV.CS = nil
+                        FOV.OrigGet = nil
+                    end
+                end
+            end
+            if not FOV.Data then
+                local okData, cd = pcall(dm.load, "ClientData")
+                if okData and type(cd) == "table" and type(cd.Get) == "function" then
+                    local okSt, st = pcall(cd.Get, "settings")
+                    if okSt and type(st) == "table" then
+                        local okWrite = pcall(function() st.fov = st.fov end)
+                        if okWrite then
+                            FOV.Data = st
+                            if st.fov ~= nil then
+                                FOV.HasOrigField = true
+                                FOV.OrigField = st.fov
+                            end
+                        end
+                    end
+                end
+            end
+            if not FOV.HookGet and not FOV.Data then return false end
+            FOV.Hooked = true
+            if FOV.FallbackBound then
+                pcall(function() RunService:UnbindFromRenderStep("DozWideFOV") end)
+                FOV.FallbackBound = false
+            end
+            return true
+        end
+
+        local function fovToSetting(fov)
+            local k = math.floor(((fov / 70) - 1) * 25 + 0.5)
+            return math.clamp(k, 0, 60)
+        end
+
+        local function currentEffectiveFov()
+            if not CFG.FovOn then return 70 end
+            if FOV.Hooked then
+                return math.floor(70 * (1 + FOV.Setting / 25) + 0.5)
+            end
+            return CFG.Fov
+        end
+
+        local function applyFov()
+            FOV.Setting = fovToSetting(CFG.Fov)
+            if CFG.FovOn and not FOV.Hooked then
+                tryInitFovModule()
+            end
+            if FOV.Data then
+                if CFG.FovOn then
+                    pcall(function() FOV.Data.fov = FOV.Setting end)
+                elseif FOV.HasOrigField then
+                    pcall(function() FOV.Data.fov = FOV.OrigField end)
+                else
+                    pcall(function() FOV.Data.fov = nil end)
+                end
+            end
+            if CFG.FovOn and not FOV.Hooked then
+                if not FOV.FallbackBound then
+                    local ok = pcall(function()
+                        RunService:BindToRenderStep("DozWideFOV", 241, function()
+                            if not CFG.FovOn or FOV.Hooked then return end
+                            local camera = workspace.CurrentCamera
+                            if camera then camera.FieldOfView = CFG.Fov end
+                        end)
+                    end)
+                    FOV.FallbackBound = ok
+                end
+            end
+        end
+
+        local function updateFovUI()
+            if not dozFovLabel then return end
+            local extra = ""
+            if CFG.FovOn and not FOV.Hooked then extra = "（本地覆盖）" end
+            pcall(function()
+                dozFovLabel:Set("实际生效 FOV ≈ " .. tostring(currentEffectiveFov()) .. extra)
+            end)
+        end
+
+        -- ---------- 界面 ----------
+        local gAnim = dozTab:AddLeftGroupbox({ Name = "动作动画", Icon = "user" })
+        local gFov = dozTab:AddRightGroupbox({ Name = "人物广角", Icon = "crosshair" })
+
+        local searchText = ""
+        local refreshAnimOptions
+
+        local searchEl = gAnim:CreateInput({
+            Name = "搜索动作",
+            Placeholder = "中文 / 英文名，留空显示全部",
+            CurrentValue = "",
+            Callback = function(v)
+                searchText = tostring(v or "")
+                if refreshAnimOptions then refreshAnimOptions() end
+            end,
+        })
+        pcall(function()
+            local fr = searchEl and searchEl._frame
+            local tb = fr and fr:FindFirstChildWhichIsA("TextBox", true)
+            if tb then
+                tb:GetPropertyChangedSignal("Text"):Connect(function()
+                    searchText = tb.Text or ""
+                    if refreshAnimOptions then refreshAnimOptions() end
+                end)
+            end
+        end)
+
+        local function onAnimPicked(v)
+            local val = type(v) == "table" and v[1] or v
+            local e = val and ENTRY_BY_DISPLAY[val]
+            if e then
+                playAnim(e.anim, e.label, false)
+            end
+        end
+
+        animDropdown = gAnim:CreateDropdown({
+            Name = "选择动作（点选即播放）",
+            Options = { "（加载中）" },
+            AllowNone = true,
+            Callback = onAnimPicked,
+        })
+
+        refreshAnimOptions = function()
+            if not animDropdown then return end
+            local q = string.lower(tostring(searchText or ""))
+            q = string.gsub(q, "^%s+", "")
+            q = string.gsub(q, "%s+$", "")
+            local opts = {}
+            for _, e in ipairs(ENTRIES) do
+                local hay = string.lower(e.label .. " " .. e.anim)
+                if q == "" or string.find(hay, q, 1, true) then
+                    opts[#opts + 1] = e.display
+                end
+            end
+            if #opts == 0 then opts = { "（无匹配动作）" } end
+            pcall(function()
+                animDropdown:SetOptions(opts, { KeepSelection = true, Silent = true })
+            end)
+        end
+
+        local function quickPlay(animKey, label)
+            playAnim(animKey, label, true)
+        end
+
+        gAnim:CreateButton({ Name = "趴下拿枪（自动持枪手臂）", Callback = function() quickPlay("prone", "趴下拿枪") end })
+        gAnim:CreateButton({ Name = "坐着拿枪（自动持枪手臂）", Callback = function() quickPlay("coolGuySit", "坐着拿枪") end })
+        gAnim:CreateButton({ Name = "坐下拿枪（自动持枪手臂）", Callback = function() quickPlay("Sit", "坐下拿枪") end })
+
+        gAnim:CreateToggle({
+            Name = "循环播放",
+            CurrentValue = true,
+            Flag = "DozLoop",
+            Callback = function(v)
+                CFG.Loop = v
+                if STATE.Track then
+                    pcall(function()
+                        STATE.Track.Looped = v
+                        if v and not STATE.Track.IsPlaying then STATE.Track:Play(0.1, 1, 1) end
+                    end)
+                end
+            end,
+        })
+        gAnim:CreateToggle({
+            Name = "持枪手臂",
+            CurrentValue = true,
+            Flag = "DozArms",
+            Callback = function(v)
+                CFG.HoldArms = v
+                syncArmHelper()
+            end,
+        })
+        gAnim:CreateButton({
+            Name = "停止动作",
+            Callback = function()
+                stopTracks()
+                updateStatus()
+            end,
+        })
+        dozStatus = gAnim:CreateLabel({ Name = "当前动作", Text = "当前动作：无" })
+
+        gFov:CreateToggle({
+            Name = "启用人物广角",
+            CurrentValue = false,
+            Flag = "DozFovOn",
+            Callback = function(v)
+                CFG.FovOn = v
+                if v then tryInitFovModule() end
+                applyFov()
+                updateFovUI()
+            end,
+        })
+        fovSlider = gFov:CreateSlider({
+            Name = "视野 FOV",
+            Range = { 70, 175 },
+            Increment = 5,
+            CurrentValue = 100,
+            Flag = "DozFov",
+            Callback = function(v)
+                CFG.Fov = v
+                applyFov()
+                updateFovUI()
+            end,
+        })
+        dozFovLabel = gFov:CreateLabel({ Name = "实际生效 FOV", Text = "实际生效 FOV ≈ 70" })
+        gFov:CreateButton({
+            Name = "恢复默认 70",
+            Callback = function()
+                CFG.Fov = 70
+                applyFov()
+                updateFovUI()
+                if fovSlider then pcall(function() fovSlider:Set(70, true) end) end
+            end,
+        })
+        -- ---------- 角色 / 清理 ----------
+        local charConns = {}
+        local function clearCharConns()
+            for _, c in ipairs(charConns) do
+                pcall(function() c:Disconnect() end)
+            end
+            table.clear(charConns)
+        end
+        local function watchChar(char)
+            clearCharConns()
+            if not char then return end
+            table.insert(charConns, char.ChildAdded:Connect(function(ch)
+                if ch:IsA("Tool") then syncArmHelper() end
+            end))
+            table.insert(charConns, char.ChildRemoved:Connect(function(ch)
+                if ch:IsA("Tool") then syncArmHelper() end
+            end))
+        end
+        watchChar(LP.Character)
+        local charConn = LP.CharacterAdded:Connect(function(char)
+            stopTracks()
+            watchChar(char)
+            updateStatus()
+        end)
+
+        local function uninstall()
+            stopTracks()
+            if charConn then
+                pcall(function() charConn:Disconnect() end)
+                charConn = nil
+            end
+            clearCharConns()
+            if FOV.CS and FOV.OrigGet and FOV.HookGet then
+                pcall(function() FOV.CS.Get = FOV.OrigGet end)
+            end
+            if FOV.Data then
+                if FOV.HasOrigField then
+                    pcall(function() FOV.Data.fov = FOV.OrigField end)
+                else
+                    pcall(function() FOV.Data.fov = nil end)
+                end
+            end
+            FOV.CS, FOV.OrigGet, FOV.HookGet, FOV.Data, FOV.Hooked = nil, nil, false, nil, false
+            if FOV.FallbackBound then
+                pcall(function() RunService:UnbindFromRenderStep("DozWideFOV") end)
+                FOV.FallbackBound = false
+            end
+        end
+
+        refreshAnimOptions()
+        tryInitFovModule()
+        updateStatus()
+        updateFovUI()
+        if type(getgenv) == "function" then
+            getgenv().DozUnload = uninstall
+        end
+    end
+
+    local okDoz, errDoz = pcall(setupDozTab)
+    if not okDoz then
+        pcall(function()
+            N("动作包广角", "加载报错: " .. tostring(errDoz), 10)
+        end)
+    end
 end
 
 SettingsTab:CreateConfigManager({ Name = "配置管理", Side = "Left" })
