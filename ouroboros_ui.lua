@@ -93,14 +93,21 @@ PG_Main_L1:CreateButton({Name="查看联系方式",Callback=function() Library:N
 
 local PG_Main_L2 = MainTab:AddLeftGroupbox({Name="移动增强",Icon="zap"})
 local curSpeed,speedConn=1,nil
+
 local function updChar()
     local c=LP.Character; local h=c and c:FindFirstChildOfClass("Humanoid")
     if speedConn then speedConn:Disconnect(); speedConn=nil end
     if not h or curSpeed<=1 then return end
-    speedConn=RunService.Heartbeat:Connect(function(dt)
-        local cc=LP.Character; if not cc then return end
+    speedConn=RunService.Heartbeat:Connect(function()
+        local cc=LP.Character
+        if not cc then
+            speedConn:Disconnect(); speedConn=nil
+            return
+        end
         local hh=cc:FindFirstChildOfClass("Humanoid")
-        if hh and hh.MoveDirection.Magnitude>0 then cc:TranslateBy(hh.MoveDirection*curSpeed*dt) end
+        if hh and hh.MoveDirection.Magnitude>0 then
+            cc:TranslateBy(hh.MoveDirection*curSpeed/10)
+        end
     end)
 end
 LP.CharacterAdded:Connect(updChar); task.spawn(updChar)
@@ -162,53 +169,174 @@ PG_Main_L2:CreateToggle({Name="穿墙",CurrentValue=false,Flag="NoClip",Callback
     end
 end})
 
-local PG_Main_R1 = MainTab:AddRightGroupbox({Name="飞行模式",Icon="wind"})
-local Flying,FlySpeed=false,150
-local FlyBtn={up=false,down=false,fwd=false,back=false}
-local CAO,CLV,CAT,FConn
-local function getCM() return require(LP:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"):WaitForChild("ControlModule")) end
-local function startFly()
-    if Flying then return end
-    local c=LP.Character or LP.CharacterAdded:Wait(); if not c then return end
-    local hrp=c:WaitForChild("HumanoidRootPart"); local mp=workspace:FindFirstChildOfClass("Terrain") or workspace
-    local at=Instance.new("Attachment",hrp); at.Name="FlyAtt"
-    CAO=Instance.new("AlignOrientation"); CAO.Mode=Enum.OrientationAlignmentMode.OneAttachment; CAO.RigidityEnabled=true
-    CAO.MaxTorque=Vector3.new(9e9,9e9,9e9); CAO.CFrame=hrp.CFrame; CAO.Attachment0=at; CAO.Parent=mp
-    CLV=Instance.new("LinearVelocity"); CLV.VectorVelocity=Vector3.new(0,0,0); CLV.MaxForce=9e9; CLV.Attachment0=at; CLV.Parent=mp
-    CAT=at; Flying=true; BLOCK_FLY=true
-    pcall(function() hrp:SetNetworkOwner(LP) end)
-    local cm=getCM()
-    FConn=RunService.Heartbeat:Connect(function()
-        if not Flying or not CLV or not CAO then if FConn then FConn:Disconnect(); FConn=nil end; return end
-        local mv=cm:GetMoveVector(); local cam=workspace.CurrentCamera
-        local F,B,L,R,Q,E=0,0,0,0,0,0
-        F=-mv.Z; B=mv.Z; L=-mv.X; R=mv.X
-        if UIS:IsKeyDown(Enum.KeyCode.W) then F=1 end
-        if UIS:IsKeyDown(Enum.KeyCode.S) then B=1 end
-        if UIS:IsKeyDown(Enum.KeyCode.A) then L=1 end
-        if UIS:IsKeyDown(Enum.KeyCode.D) then R=1 end
-        if UIS:IsKeyDown(Enum.KeyCode.Space) then Q=1 end
-        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then E=1 end
-        local fv=cam.CFrame.LookVector*(F-B)+cam.CFrame.RightVector*(R-L)+Vector3.new(0,1,0)*(Q-E)
-        local ex=Vector3.new(0,0,0)
-        if FlyBtn.up then ex=ex+Vector3.new(0,1,0) end
-        if FlyBtn.down then ex=ex-Vector3.new(0,1,0) end
-        if FlyBtn.fwd then ex=ex+cam.CFrame.LookVector end
-        if FlyBtn.back then ex=ex-cam.CFrame.LookVector end
-        if ex.Magnitude>0 then fv=fv+ex end
-        if fv.Magnitude>0 then CLV.VectorVelocity=fv.Unit*FlySpeed else CLV.VectorVelocity=Vector3.new(0,0,0) end
-        CAO.CFrame=cam.CFrame
-        if c and c:FindFirstChild("Humanoid") then c.Humanoid.PlatformStand=true end
+local PG_Main_R1 = MainTab:AddRightGroupbox({Name="飞行模式", Icon="wind"})
+local Flying, FlySpeed = false, 150
+local FlyBtn = {up=false, down=false, fwd=false, back=false}
+local CAO, CLV, CAT, FConn, CharConn
+local LP = game:GetService("Players").LocalPlayer
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local RS = game:GetService("ReplicatedStorage")
+
+local function getCM()
+    return require(LP:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"):WaitForChild("ControlModule"))
+end
+
+-- 状态伪装：飞行时切 Physics，落地恢复
+local function setFlyState(on)
+    local c = LP.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    if not h then return end
+    if on then
+        h.PlatformStand = false
+        pcall(function()
+            h:ChangeState(Enum.HumanoidStateType.Physics)
+            h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+            h:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        end)
+    else
+        pcall(function()
+            h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+            h:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+            h:ChangeState(Enum.HumanoidStateType.Landed)
+        end)
+    end
+end
+
+-- 采样补偿：不再直接置空，改为钳制向量后转发，保留心跳与序列连续
+local sampleHooked = false
+local sampleSeq = 0
+local function hookBodySample()
+    if sampleHooked then return end
+    pcall(function()
+        local s = RS:FindFirstChild("Shared")
+        local n = s and s:FindFirstChild("Network")
+        local cl = n and n:FindFirstChild("Client")
+        if not cl then return end
+        local m = require(cl)
+        if type(m) == "table" and type(m.SportBodySample) == "table" and type(m.SportBodySample.Fire) == "function" then
+            local orig = m.SportBodySample.Fire
+            m.SportBodySample.Fire = function(...)
+                local args = {...}
+                for i, v in ipairs(args) do
+                    if typeof(v) == "Vector3" then
+                        local hz = Vector3.new(v.X, 0, v.Z)
+                        local vy = math.clamp(v.Y, -55, 55)
+                        if hz.Magnitude > 32 then hz = hz.Unit * 32 end
+                        args[i] = Vector3.new(hz.X, vy, hz.Z)
+                    elseif type(v) == "number" and (i == 1 or v > 1e6) then
+                        sampleSeq += 1
+                        args[i] = sampleSeq
+                    end
+                end
+                return pcall(orig, table.unpack(args))
+            end
+            sampleHooked = true
+        end
     end)
 end
+hookBodySample()
+
+-- 清理物理组件
+local function cleanupPhysics()
+    if CAO then CAO:Destroy(); CAO = nil end
+    if CLV then CLV:Destroy(); CLV = nil end
+    if CAT then CAT:Destroy(); CAT = nil end
+end
+
+-- 停止飞行
 local function stopFly()
-    if not Flying then return end; Flying=false; BLOCK_FLY=false
-    FlyBtn.up=false; FlyBtn.down=false; FlyBtn.fwd=false; FlyBtn.back=false
-    if FConn then FConn:Disconnect(); FConn=nil end
-    local c=LP.Character; if c and c:FindFirstChild("Humanoid") then c.Humanoid.PlatformStand=false end
-    if CAO then CAO:Destroy(); CAO=nil end
-    if CLV then CLV:Destroy(); CLV=nil end
-    if CAT then CAT:Destroy(); CAT=nil end
+    if not Flying then return end
+    Flying = false
+    BLOCK_FLY = false
+    FlyBtn.up = false; FlyBtn.down = false; FlyBtn.fwd = false; FlyBtn.back = false
+    if FConn then FConn:Disconnect(); FConn = nil end
+    cleanupPhysics()
+    setFlyState(false)
+end
+
+-- 角色死亡/重生自动断飞行，防卡死状态
+CharConn = LP.CharacterAdded:Connect(function()
+    stopFly()
+end)
+LP.CharacterRemoving:Connect(function()
+    stopFly()
+end)
+
+local function startFly()
+    if Flying then return end
+    local c = LP.Character or LP.CharacterAdded:Wait()
+    if not c then return end
+    local hrp = c:WaitForChild("HumanoidRootPart")
+    local mp = workspace:FindFirstChildOfClass("Terrain") or workspace
+
+    local at = Instance.new("Attachment")
+    at.Name = "FlyAtt"
+    at.Parent = hrp
+
+    CAO = Instance.new("AlignOrientation")
+    CAO.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    CAO.RigidityEnabled = true
+    CAO.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+    CAO.CFrame = hrp.CFrame
+    CAO.Attachment0 = at
+    CAO.Parent = mp
+
+    CLV = Instance.new("LinearVelocity")
+    CLV.VectorVelocity = Vector3.zero
+    CLV.MaxForce = 9e9
+    CLV.Attachment0 = at
+    CLV.Parent = mp
+
+    CAT = at
+    Flying = true
+    BLOCK_FLY = true
+    setFlyState(true)
+
+    local cm = getCM()
+
+    FConn = RunService.Heartbeat:Connect(function(dt)
+        if not Flying or not CLV or not CAO then
+            if FConn then FConn:Disconnect(); FConn = nil end
+            return
+        end
+        local mv = cm:GetMoveVector()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+
+        local F, B, L, R, Q, E = -mv.Z, mv.Z, -mv.X, mv.X, 0, 0
+        if UIS:IsKeyDown(Enum.KeyCode.W) then F = 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then B = 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then L = 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then R = 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then Q = 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then E = 1 end
+
+        local fv = cam.CFrame.LookVector * (F - B) + cam.CFrame.RightVector * (R - L) + Vector3.new(0, 1, 0) * (Q - E)
+        local ex = Vector3.zero
+        if FlyBtn.up then ex += Vector3.new(0, 1, 0) end
+        if FlyBtn.down then ex -= Vector3.new(0, 1, 0) end
+        if FlyBtn.fwd then ex += cam.CFrame.LookVector end
+        if FlyBtn.back then ex -= cam.CFrame.LookVector end
+        if ex.Magnitude > 0 then fv += ex end
+
+        local target = Vector3.zero
+        if fv.Magnitude > 0 then
+            target = fv.Unit * FlySpeed
+        end
+
+        -- 帧率自适应平滑：60fps 下 0.28；高帧/低帧手感不漂
+        local alpha = 1 - math.exp(-16 * (dt or (1/60)))
+        alpha = math.clamp(alpha, 0.05, 0.9)
+        local cur = CLV.VectorVelocity
+        CLV.VectorVelocity = cur:Lerp(target, alpha)
+
+        CAO.CFrame = CAO.CFrame:Lerp(cam.CFrame, math.clamp(1 - math.exp(-21 * (dt or (1/60))), 0.05, 0.95))
+    end)
+end
+
+_G.ToggleFly = function()
+    if Flying then stopFly() else startFly() end
 end
 PG_Main_R1:CreateToggle({Name="飞行模式",CurrentValue=false,Flag="FlyMode",Callback=function(v) if v then startFly(); N("飞行","已开启") else stopFly(); N("飞行","已关闭") end end})
 PG_Main_R1:CreateSlider({Name="飞行速度",Range={50,400},Increment=10,CurrentValue=150,Flag="FlySpeed",Callback=function(v) FlySpeed=v end})
@@ -500,8 +628,6 @@ if not okStatus then
 end
 
 local PG_Flup_L = flupTab:AddLeftGroupbox({Name="防录屏",Icon="shield"})
-local PG_Flup_R = flupTab:AddRightGroupbox({Name="参数与说明",Icon="move"})
-PG_Flup_R:CreateLabel({Name="说明", Text="点「删除忍者图标和脚本」清理隐藏 UI 中非 ASCII 名字的 ScreenGui，并持续监视新出现的隐藏 UI。"})
 PG_Flup_L:CreateButton({
     Name = "删除忍者图标和脚本",
     Callback = function()
@@ -2148,24 +2274,72 @@ local PG_Aura_R = AuraTab:AddRightGroupbox({Name="抓取/救援",Icon="award"})
 do
     local df=RS:FindFirstChild("Devv") or RS:FindFirstChild("devv")
     if df then
-        local dm=require(df); local FS=dm.load("Network").FireServer
-        local C={Stomp={Enabled=false,Interval=0.5,Range=50,Event="finish",SkipTeam=true},Arrest={Enabled=false,Interval=0.5,Range=50,Event="arrest",SkipTeam=false},Grab={Enabled=false,Interval=0.5,Range=50,Event="grab",SkipTeam=true},Revive={Enabled=false,Interval=0.5,Range=50,Event="revive",SkipTeam=false}}
+        local dm=require(df)
+        local okNet,Net=pcall(function() return dm.load("Network") end)
+        if not okNet or type(Net)~="table" then Net=nil end
+        local FS=Net and Net.FireServer
+        -- 按关键词找远程：Network 会把远程 Name 清空，但 FireServer 的 upvalue 里留着 原名→RemoteEvent 表
+        local NS=RS:FindFirstChild("Shared") and RS.Shared:FindFirstChild("Core") and RS.Shared.Core:FindFirstChild("Network")
+        local remoteMap=nil
+        do
+            local mod=Net
+            if type(mod)~="table" and NS then
+                local ok2,m=pcall(require,NS)
+                if ok2 and type(m)=="table" then mod=m end
+            end
+            if type(mod)=="table" and type(mod.FireServer)=="function" and type(debug)=="table" and type(debug.getupvalue)=="function" then
+                for i=1,20 do
+                    local okU,name,v=pcall(debug.getupvalue,mod.FireServer,i)
+                    if not okU or name==nil then break end
+                    if type(v)=="table" then
+                        local n,looks=0,true
+                        for k,val in pairs(v) do
+                            if type(k)~="string" or typeof(val)~="Instance" then looks=false; break end
+                            n=n+1
+                            if n>=3 then break end
+                        end
+                        if looks and n>0 then remoteMap=v; break end
+                    end
+                end
+            end
+        end
+        local function fireNamed(name,userId)
+            local remote=remoteMap and remoteMap[name]
+            if remote and typeof(remote)=="Instance" then
+                local ok=pcall(function() remote:FireServer(userId) end)
+                if ok then return true end
+            end
+            if type(FS)=="function" then
+                local ok=pcall(FS,name,userId)
+                if ok then return true end
+            end
+            return false
+        end
+        do
+            local function idxOf(remote)
+                if not NS or not remote then return nil end
+                for i,ch in ipairs(NS:GetChildren()) do
+                    if ch==remote then return i end
+                end
+                return nil
+            end
+            local st=remoteMap and remoteMap["finish"]
+            local gr=remoteMap and remoteMap["grab"]
+            print("[光环] 踩踏远程关键词: finish"..(st and (" 当前子项序号: "..tostring(idxOf(st))) or ""))
+            print("[光环] 抓取远程关键词: grab"..(gr and (" 当前子项序号: "..tostring(idxOf(gr))) or ""))
+        end
+        local C={Stomp={Enabled=false,Interval=0.5,Range=50,Event="finish",SkipTeam=true},Arrest={Enabled=false,Interval=0.5,Range=50,Event="arrest",SkipTeam=false},Grab={Enabled=false,Interval=0.5,Range=500,Event="grab",SkipTeam=true},Revive={Enabled=false,Interval=0.5,Range=50,Event="revive",SkipTeam=false}}
+        -- 和单脚本一致：队友只看 Player.Team（通缉里通常为 nil，不会把平民全当队友过滤掉）
         local function near(r,skipTeam)
-            local c=LP.Character; if not c then return nil end; local mh=c:FindFirstChild("HumanoidRootPart"); if not mh then return nil end
+            local c=LP.Character; if not c then return nil end
+            local mh=c:FindFirstChild("HumanoidRootPart"); if not mh then return nil end
             local best,bd=nil,math.huge
             for _,p in ipairs(Players:GetPlayers()) do
-                if p~=LP and p.Character and not (_G.WL and _G.WL[p.Name]) then
-                    local function auraCamp(x)
-                        local t=x:GetAttribute("currentTeam")
-                        if t=="police" or t=="syndicate" then return t end
-                        local w=x:GetAttribute("wantedLevel") or 0
-                        local s=x:GetAttribute("stars") or 0
-                        if (type(w)=="number" and w>0) or (type(s)=="number" and s>0) then return "criminal" end
-                        return "civilian"
-                    end
-                    local st=auraCamp(p)==auraCamp(LP)
-                    if not (skipTeam and st) then
-                        local h=p.Character:FindFirstChild("HumanoidRootPart"); local hm=p.Character:FindFirstChildOfClass("Humanoid")
+                if p~=LP and p.Character then
+                    local isTeammate=skipTeam and p.Team~=nil and LP.Team~=nil and p.Team==LP.Team
+                    if not isTeammate then
+                        local h=p.Character:FindFirstChild("HumanoidRootPart")
+                        local hm=p.Character:FindFirstChildOfClass("Humanoid")
                         if h and hm and hm.Health>0 then
                             local dn=p:GetAttribute("isDowned") or p:GetAttribute("knocked") or p:GetAttribute("crawling")
                             local d=(h.Position-mh.Position).Magnitude
@@ -2186,7 +2360,7 @@ do
                         if acc[k]>=cfg.Interval then
                             acc[k]=0
                             local t=near(cfg.Range,cfg.SkipTeam)
-                            if t then pcall(function() FS(cfg.Event,t.UserId) end) end
+                            if t then fireNamed(cfg.Event,t.UserId) end
                         end
                     end
                 end
@@ -2197,61 +2371,9 @@ do
         PG_Aura_L:CreateToggle({Name="启用逮捕",CurrentValue=false,Flag="AuraArrest",Callback=function(v) C.Arrest.Enabled=v end})
         PG_Aura_L:CreateSlider({Name="逮捕间隔",Range={0.01,5},Increment=0.01,CurrentValue=0.5,Flag="AuraArrestI",Callback=function(v) C.Arrest.Interval=v end})
         PG_Aura_R:CreateToggle({Name="启用抓取",CurrentValue=false,Flag="AuraGrab",Callback=function(v) C.Grab.Enabled=v end})
-        PG_Aura_R:CreateSlider({Name="抓取间隔",Range={0.01,5},Increment=0.01,CurrentValue=0.5,Flag="AuraGrabI",Callback=function(v) C.Grab.Interval=v end})
+        PG_Aura_R:CreateSlider({Name="抓取间隔",Range={0.1,3},Increment=0.1,CurrentValue=0.5,Flag="AuraGrabI",Callback=function(v) C.Grab.Interval=v end})
         PG_Aura_R:CreateToggle({Name="启用救援",CurrentValue=false,Flag="AuraRevive",Callback=function(v) C.Revive.Enabled=v end})
         PG_Aura_R:CreateSlider({Name="救援间隔",Range={0.01,5},Increment=0.01,CurrentValue=0.5,Flag="AuraReviveI",Callback=function(v) C.Revive.Interval=v end})
-
-        _G.WL = _G.WL or {}
-        local PG_Aura_WL = AuraTab:AddRightGroupbox({Name="光环白名单",Icon="shield"})
-        local AuraWL_Created = {}
-
-        local function AuraWL_AddFor(plr)
-            local name = plr.Name
-            if AuraWL_Created[name] then return end
-            local isAlreadyWL = (_G.WL and _G.WL[name] == true)
-            local dn = plr.DisplayName
-            local display = (dn ~= "" and dn ~= name)
-                and (dn .. " (@" .. name .. ")")
-                or name
-            local t = PG_Aura_WL:CreateToggle({
-                Name = display,
-                CurrentValue = isAlreadyWL,
-                Flag = "AuraWL_" .. name,
-                Callback = function(v)
-                    _G.WL = _G.WL or {}
-                    if v then _G.WL[name] = true else _G.WL[name] = nil end
-                end
-            })
-            AuraWL_Created[name] = t
-        end
-
-        local function AuraWL_RemoveFor(name)
-            local t = AuraWL_Created[name]
-            if t then
-                pcall(function() t:Destroy() end)
-                AuraWL_Created[name] = nil
-            end
-            if _G.WL then _G.WL[name] = nil end
-        end
-
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LP then AuraWL_AddFor(p) end
-        end
-        Players.PlayerAdded:Connect(function(p)
-            if p ~= LP then task.wait(0.3); AuraWL_AddFor(p) end
-        end)
-        Players.PlayerRemoving:Connect(function(p)
-            if p ~= LP then AuraWL_RemoveFor(p.Name) end
-        end)
-        PG_Aura_WL:CreateButton({
-            Name = "刷新白名单列表",
-            Callback = function()
-                for _, p in ipairs(Players:GetPlayers()) do
-                    if p ~= LP then AuraWL_AddFor(p) end
-                end
-                N("光环白名单", "已刷新")
-            end
-        })
     else
         AuraTab:AddLeftGroupbox({Name="光环",Icon="award"}):CreateButton({Name="提示",Callback=function() N("光环","需在《通缉》游戏内使用") end})
     end
@@ -2273,14 +2395,19 @@ do
             ShowFOV=false,FOVR=250,FOVFix=true,FOVC=Color3.fromRGB(190,120,255),FOVT=1.5,FOVA=0.3,FOVS=64,
         }
         local orig=AAM.Step
-        local cir=Drawing.new("Circle"); cir.Visible=false; cir.Filled=false; cir.Thickness=A.FOVT; cir.Transparency=A.FOVA; cir.Color=A.FOVC; cir.NumSides=A.FOVS; cir.Radius=A.FOVR
-        cir.Position=Vector2.new(workspace.CurrentCamera.ViewportSize.X/2,workspace.CurrentCamera.ViewportSize.Y/2)
+        -- FOV 圈改用 ScreenGui + IgnoreGuiInset 绘制，坐标系与 WorldToViewportPoint / 命中判定完全一致；原来用 Drawing 会被顶部 inset 顶偏，表现为“偏框”
+        local aimFovG=Instance.new("ScreenGui"); aimFovG.Name="Aim_FOV"; aimFovG.ResetOnSpawn=false; aimFovG.IgnoreGuiInset=true; aimFovG.DisplayOrder=9995; aimFovG.Enabled=false; aimFovG.Parent=LP:WaitForChild("PlayerGui")
+        local aimFovF=Instance.new("Frame",aimFovG); aimFovF.AnchorPoint=Vector2.new(0.5,0.5); aimFovF.Position=UDim2.fromScale(0.5,0.5); aimFovF.BackgroundTransparency=1; aimFovF.BorderSizePixel=0; aimFovF.Size=UDim2.fromOffset(A.FOVR*2,A.FOVR*2)
+        local aimFovS=Instance.new("UIStroke",aimFovF); aimFovS.ApplyStrokeMode=Enum.ApplyStrokeMode.Border; aimFovS.Thickness=A.FOVT; aimFovS.Transparency=A.FOVA; aimFovS.Color=A.FOVC
+        Instance.new("UICorner",aimFovF).CornerRadius=UDim.new(1,0)
         local function upCir()
-            cir.Visible=A.ShowFOV and A.Enabled; cir.Radius=A.FOVR; cir.Thickness=A.FOVT; cir.Transparency=A.FOVA; cir.Color=A.FOVC; cir.NumSides=A.FOVS
-            if A.ShowFOV and A.Enabled then
-                if A.FOVFix then cir.Position=Vector2.new(workspace.CurrentCamera.ViewportSize.X/2,workspace.CurrentCamera.ViewportSize.Y/2)
-                else local m=UIS:GetMouseLocation(); cir.Position=Vector2.new(m.X,m.Y) end
-            end
+            local on=A.ShowFOV and A.Enabled
+            aimFovG.Enabled=on
+            if not on then return end
+            aimFovF.Size=UDim2.fromOffset(A.FOVR*2,A.FOVR*2)
+            aimFovS.Thickness=A.FOVT; aimFovS.Transparency=A.FOVA; aimFovS.Color=A.FOVC
+            if A.FOVFix then aimFovF.Position=UDim2.fromScale(0.5,0.5)
+            else local m=UIS:GetMouseLocation(); aimFovF.Position=UDim2.fromOffset(m.X,m.Y) end
         end
         RunService.RenderStepped:Connect(function() pcall(upCir) end)
 
@@ -2352,14 +2479,14 @@ do
             local c=LP.Character; local h=c and c:FindFirstChild("HumanoidRootPart"); local cam=workspace.CurrentCamera
             if not c or not h or not cam then return orig(self,dt) end
             local cf=cam.CFrame; local vp=cam.ViewportSize; local sx,sy
-            if UIS.TouchEnabled then sx,sy=vp.X*0.5,vp.Y*0.5 else local m=UIS:GetMouseLocation(); sx,sy=m.X,m.Y end
+            if A.FOVFix then sx,sy=vp.X*0.5,vp.Y*0.5 else local m=UIS:GetMouseLocation(); sx,sy=m.X,m.Y end
             local bs,by,bp=math.huge,nil,nil
             for _,p in ipairs(Players:GetPlayers()) do if p~=LP and allow(p) then
                 local pc=p.Character; local ph=pc and pc:FindFirstChildOfClass("Humanoid"); local pr=pc and pc:FindFirstChild("HumanoidRootPart"); local phd=pc and pc:FindFirstChild("Head")
                 if pc and ph and ph.Health>0 and pr then
                     local target; if A.Part=="Head" then target=phd or pr else target=pc:FindFirstChild("UpperTorso") or pc:FindFirstChild("Torso") or pr end
                     if not (A.Wall and wall(target)) then
-                        local pred=target.Position+(target.AssemblyLinearVelocity or Vector3.zero)*(A.PX*0.01); local rel=cf:PointToObjectSpace(pred); local mag=rel.Magnitude
+                        local vel=target.AssemblyLinearVelocity or Vector3.zero; local pred=target.Position+Vector3.new(vel.X*A.PX*0.01,vel.Y*A.PY*0.01,vel.Z*A.PX*0.01); local rel=cf:PointToObjectSpace(pred); local mag=rel.Magnitude
                         if mag>0.35 then local inv=1/mag; local fwd=-rel.Z*inv
                             if fwd>0.02 then local sp=cam:WorldToViewportPoint(pred); local dx,dy=sp.X-sx,sp.Y-sy; local pd=math.sqrt(dx*dx+dy*dy)
                                 if pd<=A.FOVR then local sc=pd*pd; if sc<bs then bs=sc; by=math.deg(math.atan2(rel.X*inv,fwd)); bp=math.deg(math.atan2(rel.Y*inv,fwd)) end end
@@ -2440,10 +2567,10 @@ do
         PG_Aim_R:CreateSlider({Name="透明度",Range={0,1},Increment=0.05,CurrentValue=0.3,Flag="AimFOVA",Callback=function(v) A.FOVA=v; upCir() end})
         PG_Aim_R:CreateDropdown({Name="圈颜色",Options={"紫","红","绿","蓝","白","黄"},CurrentOption="紫",AllowNone=false,Flag="AimFOVC",Callback=function(v) local M={["紫"]=Color3.fromRGB(190,120,255),["红"]=Color3.fromRGB(255,80,80),["绿"]=Color3.fromRGB(80,255,120),["蓝"]=Color3.fromRGB(80,160,255),["白"]=Color3.fromRGB(255,255,255),["黄"]=Color3.fromRGB(255,220,80)}; A.FOVC=M[v] or M["紫"]; upCir() end})
 
-        PG_Aim_R:CreateToggle({Name="忽略队友(仅全部)",CurrentValue=true,Flag="AimIgTeam",Callback=function(v) A.IgTeam=v end})
+        PG_Aim_R:CreateToggle({Name="忽略队友",CurrentValue=true,Flag="AimIgTeam",Callback=function(v) A.IgTeam=v end})
 
         PG_Aim_R:CreateToggle({Name="倒地不瞄准",CurrentValue=false,Flag="AimIgDowned",Callback=function(v) A.IgDowned=v end})
-        PG_Aim_R:CreateToggle({Name="平民不瞄准(强扫)",CurrentValue=false,Flag="AimIgCivilian",Callback=function(v) A.IgCivilian=v end})
+        PG_Aim_R:CreateToggle({Name="平民不瞄准",CurrentValue=false,Flag="AimIgCivilian",Callback=function(v) A.IgCivilian=v end})
 
         PG_Aim_R:CreateDropdown({Name="只吸附阵营",Options={"全部","仅警察","仅帮派","仅平民"},CurrentOption="全部",AllowNone=false,Flag="AimCamp",Callback=function(v) A.Camp=v end})
         PG_Aim_R:CreateToggle({Name="掩体检测",CurrentValue=true,Flag="AimWall",Callback=function(v) A.Wall=v end})
