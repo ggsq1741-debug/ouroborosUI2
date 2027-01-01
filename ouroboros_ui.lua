@@ -86,7 +86,7 @@ do
     setreadonly(m, true)
 end
 
-Library:Notify({Title="更新",Content="12/24修复已知的 bug添加美化",Type="Success",Duration=35})
+Library:Notify({Title="更新",Content="1/1修复已知的 bug添加美化",Type="Success",Duration=35})
 
 local PG_Main_L1 = MainTab:AddLeftGroupbox({Name="联系信息",Icon="info"})
 PG_Main_L1:CreateButton({Name="查看联系方式",Callback=function() Library:Notify({Title="联系方式",Content="QQ：1109337389\ndc：https://discord.gg/rEAd5RdNe",Type="Info",Duration=15}) end})
